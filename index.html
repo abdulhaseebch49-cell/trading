@@ -191,9 +191,10 @@ button{cursor:pointer}
   <div class="panel">
     <h2 class="sectitle">Paper trading journal</h2>
     <div class="controls">
+      <label class="toggle">Quantity <input class="select" type="number" id="paperQty" value="0.01" min="0.000001" step="0.001" style="width:100px"></label>
       <button class="btn" id="paperBuy">Paper buy</button>
-      <button class="btn" id="paperSell">Paper sell</button>
-      <span class="subtle">Balance</span><b id="paperBalance">$10,000.00</b>
+      <button class="btn" id="paperSell">Close position</button>
+      <span class="subtle">Cash</span><b id="paperBalance">$10,000.00</b>
     </div>
     <div class="row" style="margin-top:8px"><span class="subtle">Open paper position</span><b id="position">None</b></div>
     <div class="row"><span class="subtle">Recent activity</span><b id="activity">No trades yet</b></div>
@@ -234,7 +235,7 @@ button{cursor:pointer}
     ['USDCAD','US Dollar / Canadian Dollar','','demo']
   ];
 
-  let current='BTCUSD',feed='demo',candles=[],series=[],paper=10000,pos=null;
+  let current='BTCUSD',feed='demo',candles=[],series=[],paper=10000,pos=null,liveRequest=0;
 
   const fmt=(n,s=current)=>{
     let d=s.includes('JPY')?3:(n<1?5:n<100?3:2);
@@ -266,7 +267,9 @@ button{cursor:pointer}
   }
 
   async function fetchLive(){
-    var selected=symbols.find(x=>x[0]===current);
+    const request=++liveRequest;
+    const requestedSymbol=current;
+    var selected=symbols.find(x=>x[0]===requestedSymbol);
     if(!selected||!selected[2]){
       feed='demo';
       makeDemo();
@@ -277,12 +280,14 @@ button{cursor:pointer}
       let res=await fetch(`https://api.binance.com/api/v3/klines?symbol=${symbols.find(x=>x[0]===current)[2]}&interval=${tf}&limit=96`);
       if(!res.ok)throw Error('feed unavailable');
       let data=await res.json();
+      if(request!==liveRequest||requestedSymbol!==current)return false;
       candles=data.map(k=>({o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5]}));
       series=candles.map(x=>x.c);
       feed='live';
       render();
       return true;
     }catch(e){
+      if(request!==liveRequest)return false;
       feed='demo';
       $('feedText').textContent='Feed unavailable · using demo';
       makeDemo();
@@ -304,13 +309,17 @@ button{cursor:pointer}
   }
 
   function rsi(a,n=14){
+    if(a.length<2)return 50;
     let up=0,dn=0;
     for(let i=a.length-n;i<a.length;i++){
       let d=a[i]-a[i-1];
       if(d>0)up+=d;
       else dn-=d;
     }
-    return 100-100/(1+(up/n)/(dn/n||1e-9));
+    if(up===0&&dn===0)return 50;
+    if(dn===0)return 100;
+    if(up===0)return 0;
+    return 100-100/(1+(up/n)/(dn/n));
   }
 
   function render(){
@@ -324,6 +333,8 @@ button{cursor:pointer}
     $('feedBadge').textContent=feed==='live'?'LIVE SOURCE':'DEMO DATA';
     $('feedText').textContent=feed==='live'?'Binance public market data':'Simulated market';
     $('updated').textContent='Updated '+new Date().toLocaleTimeString();
+    $('chart').parentElement.querySelector('.chartlabel').textContent=feed==='live'?'Candlestick chart · LIVE Binance market data':'Candlestick chart · simulated demo data';
+    updatePaperDisplay();
 
     const r=rsi(series),e20=ema(series.slice(-60),20),e50=ema(series.slice(-60),50),m=macd(series);
     const bullScore=Math.max(10,Math.min(85,Math.round(50+(e20>e50?12:-12)+(r-50)*.45)));
@@ -351,8 +362,8 @@ button{cursor:pointer}
     $('structure').textContent=last>series[series.length-10]?'Higher highs':'Lower highs';
 
     $('metrics').innerHTML=[
-      ['24H HIGH',fmt(Math.max(...series.slice(-24)),s)],
-      ['24H LOW',fmt(Math.min(...series.slice(-24)),s)],
+      ['CHART HIGH',fmt(Math.max(...candles.map(x=>x.h)),s)],
+      ['CHART LOW',fmt(Math.min(...candles.map(x=>x.l)),s)],
       ['VOLUME',candles[candles.length-1].v.toLocaleString(undefined,{maximumFractionDigits:0})],
       ['RSI (14)',r.toFixed(1)],
       ['EMA 20',fmt(e20,s)]
@@ -410,7 +421,7 @@ button{cursor:pointer}
   function updateWatch(){
     document.querySelectorAll('.watchitem').forEach(function(el){
       var sym=el.getAttribute('data-sym'),em=el.querySelector('em');
-      if(em)em.textContent=fmt(sym===current?series[series.length-1]:seedPrice(sym),sym)+' · DEMO';
+      if(em)em.textContent=fmt(sym===current?series[series.length-1]:seedPrice(sym),sym)+' · '+(sym===current&&feed==='live'?'LIVE':'DEMO');
     });
   }
 
@@ -473,7 +484,7 @@ button{cursor:pointer}
     $('watch').innerHTML=symbols.slice(0,10).map(s=>`<div class="watchitem" data-sym="${s[0]}"><strong>${s[0]}</strong><small>${s[1]}</small><em>—</em></div>`).join('');
 
     $('symbol').onchange=()=>{
-      current=$('symbol').value;makeDemo();
+      current=$('symbol').value;liveRequest++;makeDemo();
       if(feed==='live')fetchLive();
     };
 
@@ -481,6 +492,7 @@ button{cursor:pointer}
       let el=e.target.closest('[data-sym]');
       if(!el)return;
       current=el.dataset.sym;
+      liveRequest++;
       $('symbol').value=current;
       makeDemo();
       if(feed==='live')fetchLive();
@@ -493,7 +505,7 @@ button{cursor:pointer}
       $('feedText').textContent='Connecting…';
       await fetchLive();
     };
-    $('demoBtn').onclick=()=>{feed='demo';makeDemo();};
+    $('demoBtn').onclick=()=>{liveRequest++;feed='demo';makeDemo();};
     $('balance').oninput=updateSize;
     $('risk').onchange=updateSize;
     window.addEventListener('resize',draw);
@@ -503,19 +515,67 @@ button{cursor:pointer}
     $('backtestBtn').onclick=runBacktest;
   }
 
-  function trade(side){
-    let p=series[series.length-1],s=fmt(p,current);
+  function updatePaperDisplay(){
+    const p=series[series.length-1]||0;
     if(pos){
-      var pnl=(p-pos.price)*(pos.side==='BUY'?1:-1);
-      paper+=pnl;
-      $('activity').textContent=`Closed ${pos.side} at ${s} · P/L ${pnl>=0?'+':''}${pnl.toFixed(2)}`;
-      pos=null;
-    }else{
-      pos={side,price:p};
-      $('activity').textContent=`Opened ${side} at ${s}`;
+      const pnl=(p-pos.price)*pos.qty;
+      $('position').textContent=`LONG ${pos.qty} · ${fmt(pos.price,current)} · Unrealised ${pnl>=0?'+':''}${pnl.toFixed(2)}`;
+    }else $('position').textContent='None';
+    $('paperBalance').textContent='
+
+  try{
+    setup();
+    makeDemo();
+  }catch(err){
+    document.querySelector('.chartlabel').textContent='Dashboard could not start: '+err.message;
+    console.error(err);
+  }
+
+  setInterval(()=>{
+    if(feed==='demo'){
+      let p=series[series.length-1],delta=(Math.random()-.49)*.002;
+      p*=1+delta;
+      candles.shift();
+      candles.push({
+        o:series[series.length-1],c:p,
+        h:Math.max(p,series[series.length-1])*(1+Math.random()*.001),
+        l:Math.min(p,series[series.length-1])*(1-Math.random()*.001),
+        v:300+Math.random()*700
+      });
+      series=candles.map(x=>x.c);
+      render();
     }
-    $('position').textContent=pos?`${pos.side} ${fmt(pos.price,current)}`:'None';
-    $('paperBalance').textContent='$'+paper.toLocaleString(undefined,{minimumFractionDigits:2});
+  },8000);
+
+  setInterval(function(){
+    if(feed==='live')fetchLive();
+  },30000);
+})();
+</script>
+</body>
+</html>
++paper.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+  }
+
+  function trade(side){
+    const p=series[series.length-1],s=fmt(p,current);
+    if(side==='BUY'){
+      if(pos){window.alert('Close your current position before opening another.');return;}
+      const qty=Number($('paperQty').value);
+      if(!Number.isFinite(qty)||qty<=0){window.alert('Enter a valid quantity greater than zero.');return;}
+      const cost=p*qty;
+      if(cost>paper){window.alert('Insufficient paper cash for this position.');return;}
+      paper-=cost;
+      pos={side:'BUY',price:p,qty:qty};
+      $('activity').textContent=`Opened long ${qty} ${current} at ${s}`;
+    }else{
+      if(!pos){window.alert('There is no open position to close.');return;}
+      const pnl=(p-pos.price)*pos.qty;
+      paper+=p*pos.qty;
+      $('activity').textContent=`Closed ${pos.qty} ${current} at ${s} · P/L ${pnl>=0?'+':''}${pnl.toFixed(2)}`;
+      pos=null;
+    }
+    updatePaperDisplay();
   }
 
   try{
